@@ -1,0 +1,325 @@
+// ==UserScript==
+// @name         浙江研究生课程联盟 - 自动播放助手
+// @namespace    http://tampermonkey.net/
+// @version      1.0
+// @description  自动播放视频、2倍速、静音、跳过非视频页面，支持后台运行
+// @author       Yang
+// @match        https://zjyjs.zj.zju.edu.cn/*
+// @grant        none
+// @run-at       document-start
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    // ============================================================
+    // 防后台暂停补丁
+    // ============================================================
+    console.log('▶ [防后台] 脚本启动');
+    
+    // 覆盖页面可见性 API
+    try {
+        Object.defineProperty(document, 'visibilityState', {
+            get: () => 'visible',
+            configurable: true
+        });
+        Object.defineProperty(document, 'hidden', {
+            get: () => false,
+            configurable: true
+        });
+        console.log('✅ [防后台] 已覆盖 visibilityState 和 hidden');
+    } catch (e) {
+        console.error('❌ [防后台] 覆盖 visibility 失败', e);
+    }
+
+    // 禁用窗口失焦事件
+    try {
+        window.onblur = null;
+        Object.defineProperty(window, 'onblur', {
+            get: () => null,
+            set: () => {
+                console.log('🚫 [防后台] 阻止设置 onblur');
+            }
+        });
+        console.log('✅ [防后台] 已禁用 window.onblur');
+    } catch (e) {
+        console.error('❌ [防后台] 禁用 onblur 失败', e);
+    }
+
+    // 阻止所有相关事件
+    const stopEvent = (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+    };
+    document.addEventListener('visibilitychange', stopEvent, true);
+    window.addEventListener('blur', stopEvent, true);
+    window.addEventListener('focusout', stopEvent, true);
+
+
+    // ============================================================
+    // 工具函数
+    // ============================================================
+    
+    /**
+     * 通过文本内容查找元素
+     */
+    function findElementByText(tag, text) {
+        const elements = document.querySelectorAll(tag);
+        for (const el of elements) {
+            if (el.textContent && el.textContent.trim() === text) {
+                return el;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 安全点击元素
+     */
+    function safeClick(element, description) {
+        if (element) {
+            element.click();
+            console.log(`✅ ${description} - 已点击`);
+            return true;
+        } else {
+            console.error(`❌ ${description} - 元素不存在`);
+            return false;
+        }
+    }
+
+    /**
+     * 等待元素出现（通过选择器）
+     */
+    function waitForElement(selector, callback, timeout = 10000, interval = 500) {
+        let elapsedTime = 0;
+        const timer = setInterval(() => {
+            const element = document.querySelector(selector);
+            if (element) {
+                clearInterval(timer);
+                callback(element);
+            } else {
+                elapsedTime += interval;
+                if (elapsedTime >= timeout) {
+                    clearInterval(timer);
+                    console.error(`❌ 等待元素超时: ${selector}`);
+                }
+            }
+        }, interval);
+    }
+    
+    /**
+     * 等待元素出现（通过文本内容）
+     */
+    function waitForElementByText(tag, text, callback, timeout = 10000, interval = 500) {
+        let elapsedTime = 0;
+        const timer = setInterval(() => {
+            const element = findElementByText(tag, text);
+            if (element) {
+                clearInterval(timer);
+                callback(element);
+            } else {
+                elapsedTime += interval;
+                if (elapsedTime >= timeout) {
+                    clearInterval(timer);
+                    console.error(`❌ 等待文本元素超时: <${tag}> "${text}"`);
+                }
+            }
+        }, interval);
+    }
+
+
+    // ============================================================
+    // 核心功能
+    // ============================================================
+    
+    /**
+     * 点击"下一个"按钮
+     */
+    function clickNextButton(reason = '未知原因') {
+        console.log(`🔄 准备点击"下一个"按钮 - 原因: ${reason}`);
+        waitForElement('[ng-click="changeActivity(nextActivity)"]', (nextButton) => {
+            setTimeout(() => {
+                safeClick(nextButton, `"下一个"按钮 (${reason})`);
+            }, 500);
+        }, 5000, 300);
+    }
+
+    /**
+     * 视频播放结束处理
+     */
+    function handleVideoEnd() {
+        console.log('✅ 视频播放完毕');
+        clickNextButton('视频结束');
+    }
+
+    // 视频处理状态
+    let isProcessingVideo = false;
+    let currentVideoElement = null;
+
+    /**
+     * 处理视频元素（静音、2倍速、播放）
+     */
+    function processVideo(videoElement) {
+        // 防止重复处理同一个视频
+        if (isProcessingVideo || videoElement === currentVideoElement) {
+            return;
+        }
+        
+        isProcessingVideo = true;
+        currentVideoElement = videoElement;
+        
+        console.log('▶ 开始处理视频元素');
+        
+        // 1. 静音
+        waitForElement('.mvp-volume-control-btn', (el) => {
+            safeClick(el, '静音按钮');
+            videoElement.muted = true;
+        }, 5000, 200);
+
+        // 2. 设置 2 倍速
+        waitForElementByText('span', '倍速', (speedMenuButton) => {
+            safeClick(speedMenuButton, '倍速菜单按钮');
+            
+            waitForElementByText('div', '2.0x', (speedOption) => {
+                safeClick(speedOption, '2.0x 选项');
+                videoElement.playbackRate = 2.0;
+                console.log('✅ 2倍速设置完成');
+            }, 5000, 200);
+        }, 5000, 200);
+
+        // 3. 播放视频
+        waitForElement('.mvp-toggle-play', (playButton) => {
+            safeClick(playButton, '播放按钮');
+            videoElement.play();
+        }, 5000, 200);
+
+        // 4. 强制设置（保险措施）
+        setTimeout(() => {
+            videoElement.muted = true;
+            videoElement.playbackRate = 2.0;
+            videoElement.play();
+            console.log('✅ 强制设置视频状态完成');
+        }, 1000);
+        
+        // 5. 监听播放结束
+        videoElement.removeEventListener('ended', handleVideoEnd);
+        videoElement.addEventListener('ended', handleVideoEnd);
+        console.log('✅ 已添加视频结束监听器');
+        
+        // 重置处理标志
+        setTimeout(() => {
+            isProcessingVideo = false;
+        }, 2000);
+    }
+
+    // 页面状态
+    let pageCheckTimer = null;
+    let hasProcessedCurrentPage = false;
+
+    /**
+     * 检测页面类型（视频页 or 非视频页）
+     */
+    function checkPageType() {
+        if (hasProcessedCurrentPage) {
+            return;
+        }
+
+        const videoElement = document.querySelector('video');
+        
+        if (videoElement) {
+            // 发现视频元素 - 处理视频
+            console.log('✅ 检测到视频页面，开始处理');
+            hasProcessedCurrentPage = true;
+            processVideo(videoElement);
+        } else {
+            // 未发现视频 - 等待 3 秒确认
+            console.log('⏳ 未检测到视频，等待 3 秒确认页面类型...');
+            
+            if (pageCheckTimer) {
+                clearTimeout(pageCheckTimer);
+            }
+            
+            pageCheckTimer = setTimeout(() => {
+                const videoElementRecheck = document.querySelector('video');
+                if (!videoElementRecheck) {
+                    // 确认为非视频页面 - 直接跳过
+                    console.log('🚫 确认为非视频页面，直接跳过');
+                    hasProcessedCurrentPage = true;
+                    clickNextButton('非视频页面');
+                }
+            }, 3000);
+        }
+    }
+
+    /**
+     * 启动页面观察器（监听 DOM 变化）
+     */
+    function startPageObserver() {
+        console.log('▶ 启动页面观察器');
+        
+        const observer = new MutationObserver(() => {
+            checkPageType();
+        });
+
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: false
+        });
+
+        console.log('✅ 页面观察器已启动');
+    }
+
+    /**
+     * 监听 URL 变化（页面切换）
+     */
+    function watchUrlChange() {
+        let lastUrl = location.href;
+        
+        new MutationObserver(() => {
+            const currentUrl = location.href;
+            if (currentUrl !== lastUrl) {
+                console.log('🔄 检测到页面切换，重置状态');
+                lastUrl = currentUrl;
+                hasProcessedCurrentPage = false;
+                currentVideoElement = null;
+                isProcessingVideo = false;
+                
+                // 延迟检查新页面
+                setTimeout(() => {
+                    checkPageType();
+                }, 1500);
+            }
+        }).observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+    }
+
+
+    // ============================================================
+    // 主程序
+    // ============================================================
+    
+    function main() {
+        console.log('▶ 主程序启动');
+        
+        // 启动页面观察器
+        startPageObserver();
+        
+        // 启动 URL 变化监听
+        watchUrlChange();
+        
+        // 首次检查页面类型
+        checkPageType();
+        
+        console.log('✅ 所有监听器已就绪');
+    }
+
+    // 等待页面加载完成
+    window.addEventListener('load', () => {
+        console.log('▶ 页面加载完成，2 秒后启动主程序...');
+        setTimeout(main, 2000);
+    });
+
+})();
